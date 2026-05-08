@@ -28,6 +28,7 @@ main(int argc, char *argv[])
     // p2[1] 子进程写回一个字节
     write(p2[1], buf, 1);
     exit(0);
+    
   // pid>0: 当前代码在运行父进程
   } else {
     // p1[1] 父进程写一个字节
