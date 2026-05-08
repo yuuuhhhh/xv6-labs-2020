@@ -145,6 +145,7 @@ UPROGS=\
 	$U/_mkdir\
 	$U/_rm\
 	$U/_sh\
+	$U/_xargs\
 	$U/_find\
 	$U/_primes\
 	$U/_pingpong\
