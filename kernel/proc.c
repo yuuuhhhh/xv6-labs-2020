@@ -262,9 +262,11 @@ fork(void)
   struct proc *np;
   struct proc *p = myproc();
 
+
   // Allocate process.
   if((np = allocproc()) == 0){
     return -1;
+
   }
 
   // Copy user memory from parent to child.
@@ -290,6 +292,9 @@ fork(void)
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
+
+  //将trace_mask拷贝到子进程
+  np->tracemask = p->tracemask;
 
   pid = np->pid;
 
