@@ -147,7 +147,6 @@ found:
   }
   p->kstack = va;
 
-
   // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
@@ -256,6 +255,8 @@ userinit(void)
   // and data into it.
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
+  if(uvm2kvm(p->pagetable, p->kernelpt, 0, p->sz) < 0)
+    panic("userinit: uvm2kvm");
 
 
   // prepare for the very first "return" from kernel to user.
@@ -275,16 +276,21 @@ userinit(void)
 int
 growproc(int n)
 {
-  uint sz;
+  uint64 sz, oldsz;
   struct proc *p = myproc();
 
-  sz = p->sz;
+  oldsz = sz = p->sz;
   if(n > 0){
     if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
       return -1;
     }
+    if(uvm2kvm(p->pagetable, p->kernelpt, oldsz, sz) < 0){
+      uvmdealloc(p->pagetable, sz, oldsz);
+      return -1;
+    }
   } else if(n < 0){
     sz = uvmdealloc(p->pagetable, sz, sz + n);
+    kvmuvmunmap(p->kernelpt, sz, oldsz);
   }
   p->sz = sz;
   return 0;
@@ -311,6 +317,11 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+  if(uvm2kvm(np->pagetable, np->kernelpt, 0, np->sz) < 0){
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
   
 
   np->parent = p;

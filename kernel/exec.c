@@ -117,7 +117,6 @@ exec(char *path, char **argv)
   p->sz = sz;
   p->trapframe->epc = elf.entry;  // initial program counter = main
   p->trapframe->sp = sp; // initial stack pointer
-  proc_inithart(p->kernelpt);
   proc_freepagetable(oldpagetable, oldsz);
 
   // 打印第一个进程的页表
