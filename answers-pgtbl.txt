@@ -1,0 +1,5 @@
+The first printed leaf mappings for process 1 are the user text/data pages.
+The last two leaf mappings are the trapframe page and the trampoline page near
+MAXVA.  Each intermediate PTE points to the next level of the Sv39 page-table
+tree, and the physical address printed for a PTE is the PPN encoded in that
+PTE shifted back to a page-aligned address.

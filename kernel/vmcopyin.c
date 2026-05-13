@@ -31,8 +31,11 @@ copyin_new(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
   struct proc *p = myproc();
 
-  if (srcva >= p->sz || srcva+len >= p->sz || srcva+len < srcva)
+  if(len == 0)
+    return 0;
+  if(srcva >= p->sz || srcva + len > p->sz || srcva + len < srcva)
     return -1;
+
   memmove((void *) dst, (void *)srcva, len);
   stats.ncopyin++;   // XXX lock
   return 0;
@@ -50,6 +53,10 @@ copyinstr_new(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   
   stats.ncopyinstr++;   // XXX lock
   for(int i = 0; i < max && srcva + i < p->sz; i++){
+    if(i == 0 || (srcva + i) % PGSIZE == 0){
+      if(walkaddr(pagetable, srcva + i) == 0)
+        return -1;
+    }
     dst[i] = s[i];
     if(s[i] == '\0')
       return 0;

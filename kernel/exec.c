@@ -110,10 +110,14 @@ exec(char *path, char **argv)
     
   // Commit to the user image.
   oldpagetable = p->pagetable;
+  kvmuvmunmap(p->kernelpt, 0, oldsz);
+  if(uvm2kvm(pagetable, p->kernelpt, 0, sz) < 0)
+    panic("exec: uvm2kvm");
   p->pagetable = pagetable;
   p->sz = sz;
   p->trapframe->epc = elf.entry;  // initial program counter = main
   p->trapframe->sp = sp; // initial stack pointer
+  proc_inithart(p->kernelpt);
   proc_freepagetable(oldpagetable, oldsz);
 
   // 打印第一个进程的页表
