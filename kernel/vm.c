@@ -5,6 +5,8 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
+#include "spinlock.h" 
+#include "proc.h"
 
 /*
  * the kernel's page table.
@@ -127,6 +129,61 @@ kvmmap(uint64 va, uint64 pa, uint64 sz, int perm)
     panic("kvmmap");
 }
 
+// Just follow the kvmmap on vm.c
+void
+uvmmap(pagetable_t pagetable, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  if(mappages(pagetable, va, sz, pa, perm) != 0)
+    panic("uvmmap");
+}
+
+void
+proc_freekernelpt(pagetable_t kernelpt)
+{
+  // Free page-table pages. Leaf mappings point at shared kernel memory.
+  for(int i = 0; i < 512; i++){
+    pte_t pte = kernelpt[i];
+    if(pte & PTE_V){
+      kernelpt[i] = 0;
+      if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
+        uint64 child = PTE2PA(pte);
+        proc_freekernelpt((pagetable_t)child);
+      }
+    }
+  }
+  kfree((void*)kernelpt);
+}
+
+// Create a kernel page table for the process.
+pagetable_t
+proc_kpt_init()
+{
+  pagetable_t kernelpt = uvmcreate();
+  if(kernelpt == 0)
+    return 0;
+
+  if(mappages(kernelpt, UART0, PGSIZE, UART0, PTE_R | PTE_W) < 0)
+    goto fail;
+  if(mappages(kernelpt, VIRTIO0, PGSIZE, VIRTIO0, PTE_R | PTE_W) < 0)
+    goto fail;
+  if(mappages(kernelpt, CLINT, 0x10000, CLINT, PTE_R | PTE_W) < 0)
+    goto fail;
+  if(mappages(kernelpt, PLIC, 0x400000, PLIC, PTE_R | PTE_W) < 0)
+    goto fail;
+  if(mappages(kernelpt, KERNBASE, (uint64)etext-KERNBASE, KERNBASE, PTE_R | PTE_X) < 0)
+    goto fail;
+  if(mappages(kernelpt, (uint64)etext, PHYSTOP-(uint64)etext, (uint64)etext, PTE_R | PTE_W) < 0)
+    goto fail;
+  if(mappages(kernelpt, TRAMPOLINE, PGSIZE, (uint64)trampoline, PTE_R | PTE_X) < 0)
+    goto fail;
+
+  return kernelpt;
+
+fail:
+  proc_freekernelpt(kernelpt);
+  return 0;
+}
+
 // translate a kernel virtual address to
 // a physical address. only needed for
 // addresses on the stack.
@@ -138,7 +195,7 @@ kvmpa(uint64 va)
   pte_t *pte;
   uint64 pa;
   
-  pte = walk(kernel_pagetable, va, 0);
+  pte = walk(myproc()->kernelpt, va, 0); // 修改这里
   if(pte == 0)
     panic("kvmpa");
   if((*pte & PTE_V) == 0)
@@ -283,22 +340,29 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 
 // Recursively free page-table pages.
 // All leaf mappings must already have been removed.
-// 释放页表页
+// 只释放页表页，不释放用户内存页
 void
 freewalk(pagetable_t pagetable)
 {
   // there are 2^9 = 512 PTEs in a page table.
+  // 遍历512个PTE
   for(int i = 0; i < 512; i++){
     pte_t pte = pagetable[i];
+    // 判断是否为“非叶子PTE” PTE有效&&PTE没有读写执行权限（不是实际内存页，而是指向下一层页表）
     if((pte & PTE_V) && (pte & (PTE_R|PTE_W|PTE_X)) == 0){
       // this PTE points to a lower-level page table.
+      // 取出下一级页表物理地址
       uint64 child = PTE2PA(pte);
+      // 递归释放下一级页表
       freewalk((pagetable_t)child);
+      // 清空当前PTE
       pagetable[i] = 0;
+      // 遇到叶子PTE（真实物理页）panic
     } else if(pte & PTE_V){
       panic("freewalk: leaf");
     }
   }
+  // 释放当前页表页
   kfree((void*)pagetable);
 }
 
@@ -309,16 +373,22 @@ freewalk(pagetable_t pagetable)
 void
 _vmprint(pagetable_t pagetable, int level){
   // there are 2^9 = 512 PTEs in a page table.
+  // 遍历当前页表
   for(int i = 0; i < 512; i++){
     pte_t pte = pagetable[i];
     // PTE_V is a flag for whether the page table is valid
+    // 只处理有效的页表
     if(pte & PTE_V){
+      // 打印缩进
       for (int j = 0; j < level; j++){
         if (j) printf(" ");
         printf("..");
       }
+      // 提取PTE物理地址
       uint64 child = PTE2PA(pte);
+      // 打印当前PTE 索引 内容 物理地址
       printf("%d: pte %p pa %p\n", i, pte, child);
+      // 如果是非叶子PTE 递归打印下一级
       if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
         // this PTE points to a lower-level page table.
         _vmprint((pagetable_t)child, level + 1);
@@ -333,6 +403,7 @@ _vmprint(pagetable_t pagetable, int level){
  */
 void
 vmprint(pagetable_t pagetable){
+  // 打印根页表地址
   printf("page table %p\n", pagetable);
   _vmprint(pagetable, 1);
 }
@@ -492,4 +563,11 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+
+// Store kernel page table to SATP register
+void
+proc_inithart(pagetable_t kpt){
+  w_satp(MAKE_SATP(kpt));
+  sfence_vma();
 }

@@ -121,6 +121,33 @@ found:
     return 0;
   }
 
+  // Init the kernal page table
+  p->kernelpt = proc_kpt_init();
+  if(p->kernelpt == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // Allocate a page for the process's kernel stack.
+  // Map it high in memory, followed by an invalid
+  // guard page.
+  char *pa = kalloc();
+  if(pa == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+  uint64 va = KSTACK((int) (p - proc));
+  if(mappages(p->kernelpt, va, PGSIZE, (uint64)pa, PTE_R | PTE_W) < 0){
+    kfree(pa);
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+  p->kstack = va;
+
+
   // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
@@ -149,7 +176,16 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  if(p->kernelpt){
+    // free the kernel stack in RAM, then the process kernel page-table pages.
+    if(p->kstack)
+      uvmunmap(p->kernelpt, p->kstack, 1, 1);
+    proc_freekernelpt(p->kernelpt);
+  }
+  p->kernelpt = 0;
+  p->kstack = 0;
   p->state = UNUSED;
+
 }
 
 // Create a user page table for a given process,
@@ -473,7 +509,14 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+
+        // Store the kernal page table into the SATP
+        proc_inithart(p->kernelpt);
+
         swtch(&c->context, &p->context);
+
+        // Come back to the global kernel page table
+        kvminithart();
 
         // Process is done running for now.
         // It should have changed its p->state before coming back.
