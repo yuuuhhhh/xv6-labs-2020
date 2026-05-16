@@ -27,6 +27,7 @@ void
 trapinithart(void)
 {
   w_stvec((uint64)kernelvec);
+  w_sie(r_sie() | SIE_SEIE | SIE_STIE | SIE_SSIE);
 }
 
 //

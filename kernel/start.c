@@ -33,10 +33,13 @@ start()
   // disable paging for now.
   w_satp(0);
 
+  // allow supervisor mode to access all of physical memory.
+  w_pmpaddr0(0x3fffffffffffffL);
+  w_pmpcfg0(0xf);
+
   // delegate all interrupts and exceptions to supervisor mode.
   w_medeleg(0xffff);
   w_mideleg(0xffff);
-  w_sie(r_sie() | SIE_SEIE | SIE_STIE | SIE_SSIE);
 
   // ask for clock interrupts.
   timerinit();
