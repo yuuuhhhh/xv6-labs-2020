@@ -23,10 +23,18 @@ struct {
   struct run *freelist;
 } kmem;
 
+struct {
+  struct spinlock lock;
+  int cnt[(PHYSTOP - KERNBASE) / PGSIZE];
+} ref;
+
+#define PA2REFIDX(pa) (((uint64)(pa) - KERNBASE) / PGSIZE)
+
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+  initlock(&ref.lock, "ref");
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -34,9 +42,12 @@ void
 freerange(void *pa_start, void *pa_end)
 {
   char *p;
+
   p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE){
+    ref.cnt[PA2REFIDX(p)] = 1;
     kfree(p);
+  }
 }
 
 // Free the page of physical memory pointed at by v,
@@ -47,11 +58,23 @@ void
 kfree(void *pa)
 {
   struct run *r;
+  int idx;
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
-  // Fill with junk to catch dangling refs.
+  idx = PA2REFIDX(pa);
+
+  acquire(&ref.lock);
+  if(ref.cnt[idx] < 1)
+    panic("kfree ref");
+  ref.cnt[idx]--;
+  if(ref.cnt[idx] > 0) {
+    release(&ref.lock);
+    return;
+  }
+  release(&ref.lock);
+
   memset(pa, 1, PGSIZE);
 
   r = (struct run*)pa;
@@ -76,7 +99,39 @@ kalloc(void)
     kmem.freelist = r->next;
   release(&kmem.lock);
 
-  if(r)
+  if(r){
+    acquire(&ref.lock);
+    ref.cnt[PA2REFIDX(r)] = 1;
+    release(&ref.lock);
+
     memset((char*)r, 5, PGSIZE); // fill with junk
+  }
+    
   return (void*)r;
+}
+
+void
+krefinc(void *pa)
+{
+  if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+    panic("krefinc");
+
+  acquire(&ref.lock);
+  ref.cnt[PA2REFIDX(pa)]++;
+  release(&ref.lock);
+}
+
+int
+krefcnt(void *pa)
+{
+  int n;
+
+  if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+    panic("krefcnt");
+
+  acquire(&ref.lock);
+  n = ref.cnt[PA2REFIDX(pa)];
+  release(&ref.lock);
+
+  return n;
 }
