@@ -1,0 +1,18 @@
+Two threads can lose keys when they insert into the same hash bucket concurrently.
+
+Suppose table[i] initially points to node A. Thread T0 wants to insert key k0
+and thread T1 wants to insert key k1, and both keys hash to bucket i.
+
+T0 reads table[i] as A.
+T1 reads table[i] as A.
+T0 creates node E0 and sets E0->next = A.
+T1 creates node E1 and sets E1->next = A.
+T0 writes table[i] = E0.
+T1 writes table[i] = E1.
+
+Now E0 is no longer reachable from table[i], so key k0 is missing.
+If the final write order is reversed, E1 will be lost instead.
+
+Both threads report missing keys because the hash table is shared. After the
+concurrent put operations corrupt the table, both get threads examine the same
+global hash table and observe the same missing entries.
