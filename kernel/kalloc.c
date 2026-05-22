@@ -69,7 +69,7 @@ kfree(void *pa)
   pop_off();  //开中断
 }
 
-#define STEAL_N 64
+#define STEAL_N 1024
 
 static struct run*
 steal_pages(int id)
