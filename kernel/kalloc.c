@@ -21,12 +21,14 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem[NCPU];
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+  for(int i = 0;i < NCPU; i++){
+    initlock(&kmem[i].lock, "kmem");
+  }
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -56,10 +58,68 @@ kfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  push_off();  // 关中断
+  int id = cpuid();
+
+  acquire(&kmem[id].lock);
+  r->next = kmem[id].freelist;
+  kmem[id].freelist = r;
+  release(&kmem[id].lock);
+
+  pop_off();  //开中断
+}
+
+#define STEAL_N 64
+
+static struct run*
+steal_pages(int id)
+{
+  struct run *r;
+  struct run *tail;
+  struct run *rest;
+
+  for(int i = 0; i < NCPU; i++){
+    if(i == id)
+      continue;
+
+    acquire(&kmem[i].lock);
+
+    if(kmem[i].freelist == 0){
+      release(&kmem[i].lock);
+      continue;
+    }
+
+    // 从第 i 个 CPU 的 freelist 中取出最多 STEAL_N 个页
+    r = kmem[i].freelist;
+    tail = r;
+
+    int n = 1;
+    while(n < STEAL_N && tail->next != 0){
+      tail = tail->next;
+      n++;
+    }
+
+    kmem[i].freelist = tail->next;
+    tail->next = 0;
+
+    release(&kmem[i].lock);
+
+    // r 作为本次 kalloc 的返回页
+    // r 后面的页放入当前 CPU 的 freelist
+    rest = r->next;
+    r->next = 0;
+
+    if(rest != 0){
+      acquire(&kmem[id].lock);
+      tail->next = kmem[id].freelist;
+      kmem[id].freelist = rest;
+      release(&kmem[id].lock);
+    }
+
+    return r;
+  }
+
+  return 0;
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -70,11 +130,19 @@ kalloc(void)
 {
   struct run *r;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
+  push_off();// 关中断
+  int id = cpuid();
+
+  acquire(&kmem[id].lock);
+  r = kmem[id].freelist;
   if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+    kmem[id].freelist = r->next;
+  release(&kmem[id].lock);
+
+  if(r == 0)
+    r = steal_pages(id);
+
+  pop_off();
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
