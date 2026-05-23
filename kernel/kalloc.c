@@ -36,9 +36,20 @@ void
 freerange(void *pa_start, void *pa_end)
 {
   char *p;
+  int id = 0;
   p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
-    kfree(p);
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE){
+    struct run *r = (struct run*)p;
+
+    memset(p, 1, PGSIZE);
+
+    acquire(&kmem[id].lock);
+    r->next = kmem[id].freelist;
+    kmem[id].freelist = r;
+    release(&kmem[id].lock);
+
+    id = (id + 1) % NCPU;
+  }
 }
 
 // Free the page of physical memory pointed at by v,
@@ -53,12 +64,9 @@ kfree(void *pa)
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
-  // Fill with junk to catch dangling refs.
-  memset(pa, 1, PGSIZE);
-
   r = (struct run*)pa;
 
-  push_off();  // 关中断
+  push_off();
   int id = cpuid();
 
   acquire(&kmem[id].lock);
@@ -66,16 +74,13 @@ kfree(void *pa)
   kmem[id].freelist = r;
   release(&kmem[id].lock);
 
-  pop_off();  //开中断
+  pop_off();
 }
-
-#define STEAL_N 1024
 
 static struct run*
 steal_pages(int id)
 {
   struct run *r;
-  struct run *tail;
   struct run *rest;
 
   for(int i = 0; i < NCPU; i++){
@@ -89,19 +94,8 @@ steal_pages(int id)
       continue;
     }
 
-    // 从第 i 个 CPU 的 freelist 中取出最多 STEAL_N 个页
     r = kmem[i].freelist;
-    tail = r;
-
-    int n = 1;
-    while(n < STEAL_N && tail->next != 0){
-      tail = tail->next;
-      n++;
-    }
-
-    kmem[i].freelist = tail->next;
-    tail->next = 0;
-
+    kmem[i].freelist = 0;
     release(&kmem[i].lock);
 
     // r 作为本次 kalloc 的返回页
@@ -110,6 +104,10 @@ steal_pages(int id)
     r->next = 0;
 
     if(rest != 0){
+      struct run *tail = rest;
+      while(tail->next != 0)
+        tail = tail->next;
+
       acquire(&kmem[id].lock);
       tail->next = kmem[id].freelist;
       kmem[id].freelist = rest;
@@ -130,7 +128,7 @@ kalloc(void)
 {
   struct run *r;
 
-  push_off();// 关中断
+  push_off();
   int id = cpuid();
 
   acquire(&kmem[id].lock);
@@ -144,7 +142,5 @@ kalloc(void)
 
   pop_off();
 
-  if(r)
-    memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }

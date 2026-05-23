@@ -3,11 +3,31 @@
 void*
 memset(void *dst, int c, uint n)
 {
-  char *cdst = (char *) dst;
-  int i;
-  for(i = 0; i < n; i++){
-    cdst[i] = c;
+  uchar *p = (uchar*)dst;
+  uchar x = c;
+
+  while(n > 0 && ((uint64)p % sizeof(uint64)) != 0){
+    *p++ = x;
+    n--;
   }
+
+  if(n >= sizeof(uint64)){
+    uint64 xx = x;
+    xx |= xx << 8;
+    xx |= xx << 16;
+    xx |= xx << 32;
+
+    uint64 *q = (uint64*)p;
+    while(n >= sizeof(uint64)){
+      *q++ = xx;
+      n -= sizeof(uint64);
+    }
+    p = (uchar*)q;
+  }
+
+  while(n-- > 0)
+    *p++ = x;
+
   return dst;
 }
 
