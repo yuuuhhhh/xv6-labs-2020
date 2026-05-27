@@ -65,6 +65,10 @@ usertrap(void)
     intr_on();
 
     syscall();
+
+  } else if(r_scause() == 13 || r_scause() == 15 || r_scause() == 12){
+    if(mmap_pagefault(r_stval()) < 0)
+      p->killed = 1;  
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {

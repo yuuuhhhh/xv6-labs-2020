@@ -185,3 +185,7 @@ void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))
+
+int mmap_pagefault(uint64);
+int mmap_unmap(uint64, uint64);
+pte_t *walk(pagetable_t, uint64, int);

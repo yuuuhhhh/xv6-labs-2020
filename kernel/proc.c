@@ -134,6 +134,13 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  p->mmap_base = TRAPFRAME;
+
+  for(int i = 0; i < NVMA; i++){
+    p->vmas[i].valid = 0;
+    p->vmas[i].file = 0;
+  }
+
   return p;
 }
 
@@ -156,6 +163,12 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  p->mmap_base = 0;
+
+  for(int i = 0; i < NVMA; i++){
+    p->vmas[i].valid = 0;
+    p->vmas[i].file = 0;
+  }
   p->state = UNUSED;
 }
 
@@ -294,6 +307,18 @@ fork(void)
   for(i = 0; i < NOFILE; i++)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
+  
+  np->mmap_base = p->mmap_base;
+
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid){
+      np->vmas[i] = p->vmas[i];
+      np->vmas[i].file = filedup(p->vmas[i].file);
+    } else {
+      np->vmas[i].valid = 0;
+      np->vmas[i].file = 0;
+    }
+  }
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
@@ -343,6 +368,12 @@ exit(int status)
 
   if(p == initproc)
     panic("init exiting");
+
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid){
+      mmap_unmap(p->vmas[i].addr, p->vmas[i].length);
+    }
+  }
 
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){
