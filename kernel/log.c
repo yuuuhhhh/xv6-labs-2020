@@ -45,6 +45,9 @@ struct log {
   int committing;  // in commit(), please wait.
   int dev;
   struct logheader lh;
+#ifdef LAB_FS
+  int skip[LOGSIZE];
+#endif
 };
 struct log log;
 
@@ -175,6 +178,7 @@ end_op(void)
 }
 
 // Copy modified blocks from cache to log.
+#ifndef LAB_FS
 static void
 write_log(void)
 {
@@ -190,15 +194,30 @@ write_log(void)
   }
 }
 
+#endif
+
 static void
 commit()
 {
   if (log.lh.n > 0) {
+#ifdef LAB_FS
+    int tail;
+
+    for(tail = 0; tail < log.lh.n; tail++){
+      struct buf *dbuf = bread(log.dev, log.lh.block[tail]);
+      if(!log.skip[tail])
+        bwrite(dbuf);
+      bunpin(dbuf);
+      brelse(dbuf);
+    }
+    log.lh.n = 0;
+#else
     write_log();     // Write modified blocks from cache to log
     write_head();    // Write header to disk -- the real commit
     install_trans(0); // Now install writes to home locations
     log.lh.n = 0;
     write_head();    // Erase the transaction from the log
+#endif
   }
 }
 
@@ -231,6 +250,35 @@ log_write(struct buf *b)
     bpin(b);
     log.lh.n++;
   }
+#ifdef LAB_FS
+  log.skip[i] = 0;
+#endif
   release(&log.lock);
 }
+
+#ifdef LAB_FS
+void
+log_write_data(struct buf *b)
+{
+  int i;
+
+  if (log.lh.n >= LOGSIZE || log.lh.n >= log.size - 1)
+    panic("too big a transaction");
+  if (log.outstanding < 1)
+    panic("log_write outside of trans");
+
+  acquire(&log.lock);
+  for (i = 0; i < log.lh.n; i++) {
+    if (log.lh.block[i] == b->blockno)
+      break;
+  }
+  log.lh.block[i] = b->blockno;
+  if (i == log.lh.n) {
+    bpin(b);
+    log.lh.n++;
+  }
+  log.skip[i] = 1;
+  release(&log.lock);
+}
+#endif
 

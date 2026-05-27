@@ -23,15 +23,54 @@
 #include "fs.h"
 #include "buf.h"
 
+#define NHASH 4099
+
 struct {
   struct spinlock lock;
   struct buf buf[NBUF];
+  struct buf *hash[NHASH];
 
   // Linked list of all buffers, through prev/next.
   // Sorted by how recently the buffer was used.
   // head.next is most recent, head.prev is least.
   struct buf head;
 } bcache;
+
+static uint
+bhash(uint dev, uint blockno)
+{
+  return (dev ^ blockno) % NHASH;
+}
+
+static void
+hinsert(struct buf *b)
+{
+  uint h = bhash(b->dev, b->blockno);
+
+  b->hnext = bcache.hash[h];
+  bcache.hash[h] = b;
+  b->hashed = 1;
+}
+
+static void
+hremove(struct buf *b)
+{
+  struct buf **pp;
+  uint h;
+
+  if(!b->hashed)
+    return;
+
+  h = bhash(b->dev, b->blockno);
+  for(pp = &bcache.hash[h]; *pp; pp = &(*pp)->hnext){
+    if(*pp == b){
+      *pp = b->hnext;
+      break;
+    }
+  }
+  b->hnext = 0;
+  b->hashed = 0;
+}
 
 void
 binit(void)
@@ -55,7 +94,7 @@ binit(void)
 // Look through buffer cache for block on device dev.
 // If not found, allocate a buffer.
 // In either case, return locked buffer.
-static struct buf*
+struct buf*
 bget(uint dev, uint blockno)
 {
   struct buf *b;
@@ -63,7 +102,7 @@ bget(uint dev, uint blockno)
   acquire(&bcache.lock);
 
   // Is the block already cached?
-  for(b = bcache.head.next; b != &bcache.head; b = b->next){
+  for(b = bcache.hash[bhash(dev, blockno)]; b; b = b->hnext){
     if(b->dev == dev && b->blockno == blockno){
       b->refcnt++;
       release(&bcache.lock);
@@ -72,14 +111,15 @@ bget(uint dev, uint blockno)
     }
   }
 
-  // Not cached.
-  // Recycle the least recently used (LRU) unused buffer.
+  // Not cached. Recycle the least recently used unused buffer.
   for(b = bcache.head.prev; b != &bcache.head; b = b->prev){
     if(b->refcnt == 0) {
+      hremove(b);
       b->dev = dev;
       b->blockno = blockno;
       b->valid = 0;
       b->refcnt = 1;
+      hinsert(b);
       release(&bcache.lock);
       acquiresleep(&b->lock);
       return b;

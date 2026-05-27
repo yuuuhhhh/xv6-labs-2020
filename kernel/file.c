@@ -75,7 +75,14 @@ fileclose(struct file *f)
 
   if(ff.type == FD_PIPE){
     pipeclose(ff.pipe, ff.writable);
-  } else if(ff.type == FD_INODE || ff.type == FD_DEVICE){
+  } else if(ff.type == FD_INODE){
+    begin_op();
+    ilock(ff.ip);
+    iupdate(ff.ip);
+    iunlock(ff.ip);
+    iput(ff.ip);
+    end_op();
+  } else if(ff.type == FD_DEVICE){
     begin_op();
     iput(ff.ip);
     end_op();

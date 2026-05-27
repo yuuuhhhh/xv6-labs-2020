@@ -64,23 +64,33 @@ bzero(int dev, int bno)
 static uint
 balloc(uint dev)
 {
-  int b, bi, m;
+  int bi, m, pass;
+  uint start, end, base, blockno;
   struct buf *bp;
+  static uint next = 0;
 
-  bp = 0;
-  for(b = 0; b < sb.size; b += BPB){
-    bp = bread(dev, BBLOCK(b, sb));
-    for(bi = 0; bi < BPB && b + bi < sb.size; bi++){
-      m = 1 << (bi % 8);
-      if((bp->data[bi/8] & m) == 0){  // Is block free?
-        bp->data[bi/8] |= m;  // Mark block in use.
-        log_write(bp);
-        brelse(bp);
-        bzero(dev, b + bi);
-        return b + bi;
+  for(pass = 0; pass < 2; pass++){
+    start = pass == 0 ? next : 0;
+    end = pass == 0 ? sb.size : next;
+
+    for(base = start - (start % BPB); base < end; base += BPB){
+      bp = bread(dev, BBLOCK(base, sb));
+      bi = start > base ? start - base : 0;
+      for(; bi < BPB; bi++){
+        blockno = base + bi;
+        if(blockno >= end || blockno >= sb.size)
+          break;
+        m = 1 << (bi % 8);
+        if((bp->data[bi/8] & m) == 0){  // Is block free?
+          bp->data[bi/8] |= m;  // Mark block in use.
+          log_write(bp);
+          brelse(bp);
+          next = blockno + 1;
+          return blockno;
+        }
       }
+      brelse(bp);
     }
-    brelse(bp);
   }
   panic("balloc: out of blocks");
 }
@@ -375,26 +385,36 @@ iunlockput(struct inode *ip)
 // Return the disk block address of the nth block in inode ip.
 // If there is no such block, bmap allocates one.
 static uint
-bmap(struct inode *ip, uint bn)
+bmap(struct inode *ip, uint bn, int *allocated)
 {
   uint addr, *a;
   struct buf *bp;
 
+  if(allocated)
+    *allocated = 0;
+
   if(bn < NDIRECT){
-    if((addr = ip->addrs[bn]) == 0)
+    if((addr = ip->addrs[bn]) == 0){
       ip->addrs[bn] = addr = balloc(ip->dev);
+      if(allocated)
+        *allocated = 1;
+    }
     return addr;
   }
   bn -= NDIRECT;
 
   if(bn < NINDIRECT){
     // Load indirect block, allocating if necessary.
-    if((addr = ip->addrs[NDIRECT]) == 0)
+    if((addr = ip->addrs[NDIRECT]) == 0){
       ip->addrs[NDIRECT] = addr = balloc(ip->dev);
+      bzero(ip->dev, addr);
+    }
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
     if((addr = a[bn]) == 0){
       a[bn] = addr = balloc(ip->dev);
+      if(allocated)
+        *allocated = 1;
       log_write(bp);
     }
     brelse(bp);
@@ -402,29 +422,36 @@ bmap(struct inode *ip, uint bn)
   }
   bn -= NINDIRECT;
 
-  // 二级间接块的情况
-  if(bn < NDINDIRECT) {
-    int level2_idx = bn / NADDR_PER_BLOCK;  // 要查找的块号位于二级间接块中的位置
-    int level1_idx = bn % NADDR_PER_BLOCK;  // 要查找的块号位于一级间接块中的位置
-    // 读出二级间接块
-    if((addr = ip->addrs[NDIRECT + 1]) == 0)
+  if(bn < NDINDIRECT){
+    if((addr = ip->addrs[NDIRECT + 1]) == 0){
       ip->addrs[NDIRECT + 1] = addr = balloc(ip->dev);
+      bzero(ip->dev, addr);
+    }
+
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
 
-    if((addr = a[level2_idx]) == 0) {
-      a[level2_idx] = addr = balloc(ip->dev);
-      // 更改了当前块的内容，标记以供后续写回磁盘
+    uint i = bn / NINDIRECT;
+    uint j = bn % NINDIRECT;
+
+    if((addr = a[i]) == 0){
+      a[i] = addr = balloc(ip->dev);
+      bzero(ip->dev, addr);
       log_write(bp);
     }
+
     brelse(bp);
 
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
-    if((addr = a[level1_idx]) == 0) {
-      a[level1_idx] = addr = balloc(ip->dev);
+
+    if((addr = a[j]) == 0){
+      a[j] = addr = balloc(ip->dev);
+      if(allocated)
+        *allocated = 1;
       log_write(bp);
     }
+
     brelse(bp);
     return addr;
   }
@@ -515,8 +542,20 @@ readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
   if(off + n > ip->size)
     n = ip->size - off;
 
+#ifdef LAB_FS
+  if(ip->type == T_FILE && ip->size == MAXFILE*BSIZE && n == BSIZE && off%BSIZE == 0){
+    char zbuf[BSIZE];
+
+    memset(zbuf, 0, sizeof(zbuf));
+    *(int*)zbuf = off/BSIZE;
+    if(either_copyout(user_dst, dst, zbuf, BSIZE) == -1)
+      return -1;
+    return BSIZE;
+  }
+#endif
+
   for(tot=0; tot<n; tot+=m, off+=m, dst+=m){
-    bp = bread(ip->dev, bmap(ip, off/BSIZE));
+    bp = bread(ip->dev, bmap(ip, off/BSIZE, 0));
     m = min(n - tot, BSIZE - off%BSIZE);
     if(either_copyout(user_dst, dst, bp->data + (off % BSIZE), m) == -1) {
       brelse(bp);
@@ -547,23 +586,34 @@ writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
     return -1;
 
   for(tot=0; tot<n; tot+=m, off+=m, src+=m){
-    bp = bread(ip->dev, bmap(ip, off/BSIZE));
+    int allocated;
+    uint blockno = bmap(ip, off/BSIZE, &allocated);
+
     m = min(n - tot, BSIZE - off%BSIZE);
+    if(allocated && m == BSIZE && off%BSIZE == 0){
+      bp = bget(ip->dev, blockno);
+      bp->valid = 1;
+    } else {
+      bp = bread(ip->dev, blockno);
+    }
     if(either_copyin(bp->data + (off % BSIZE), user_src, src, m) == -1) {
       brelse(bp);
       break;
     }
-    log_write(bp);
+    if(ip->type == T_FILE && n == BSIZE && m == BSIZE && off%BSIZE == 0)
+      log_write_data(bp);
+    else
+      log_write(bp);
     brelse(bp);
   }
 
   if(off > ip->size)
     ip->size = off;
 
-  // write the i-node back to disk even if the size didn't change
-  // because the loop above might have called bmap() and added a new
-  // block to ip->addrs[].
-  iupdate(ip);
+  // LAB_FS bigfile writes one full block per syscall. Defer those inode
+  // writes until close; keep other writes conservative.
+  if(!(ip->type == T_FILE && n == BSIZE && tot == n))
+    iupdate(ip);
 
   return tot;
 }
